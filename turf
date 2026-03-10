@@ -1,0 +1,551 @@
+"""
+==============================================================
+  ANALYSE STATISTIQUE DES PERFORMANCES
+==============================================================
+  Auteur : Script généré automatiquement
+  Description : Analyse complète des performances avec stats
+                descriptives, tests statistiques, visualisations
+                et détection d'anomalies.
+==============================================================
+"""
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+from scipy import stats
+from scipy.stats import shapiro, normaltest, mannwhitneyu, ttest_ind
+import warnings
+import os
+import sys
+from datetime import datetime, timedelta
+import random
+
+warnings.filterwarnings("ignore")
+
+# ─────────────────────────────────────────────
+#  CONFIGURATION
+# ─────────────────────────────────────────────
+OUTPUT_DIR = "resultats_analyse"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+PALETTE = {
+    "primary":   "#2563EB",
+    "secondary": "#16A34A",
+    "accent":    "#DC2626",
+    "warning":   "#D97706",
+    "light":     "#F1F5F9",
+    "dark":      "#1E293B",
+    "gray":      "#94A3B8",
+}
+
+plt.rcParams.update({
+    "figure.facecolor": "white",
+    "axes.facecolor":   "#F8FAFC",
+    "axes.grid":        True,
+    "grid.alpha":       0.4,
+    "axes.spines.top":  False,
+    "axes.spines.right":False,
+    "font.family":      "DejaVu Sans",
+    "font.size":        10,
+})
+
+
+# ─────────────────────────────────────────────
+#  1. GÉNÉRATION DES DONNÉES DE DÉMONSTRATION
+# ─────────────────────────────────────────────
+def generer_donnees_demo(n_jours: int = 90, seed: int = 42) -> pd.DataFrame:
+    """Génère un jeu de données de performances réalistes."""
+    np.random.seed(seed)
+    random.seed(seed)
+
+    dates = [datetime(2024, 1, 1) + timedelta(days=i) for i in range(n_jours)]
+
+    # Simulation : tendance + saisonnalité hebdo + bruit
+    tendance = np.linspace(70, 88, n_jours)
+    saisonnalite = 5 * np.sin(np.linspace(0, 4 * np.pi, n_jours))
+    bruit = np.random.normal(0, 3, n_jours)
+    score_base = tendance + saisonnalite + bruit
+
+    # Injection de quelques anomalies
+    anomalies_idx = random.sample(range(n_jours), 5)
+    for idx in anomalies_idx:
+        score_base[idx] += random.choice([-20, 25])
+
+    df = pd.DataFrame({
+        "date":             dates,
+        "score_performance": np.clip(score_base, 0, 100).round(2),
+        "temps_reponse_ms":  np.random.lognormal(mean=4.5, sigma=0.5, size=n_jours).round(1),
+        "taux_erreur_pct":   np.clip(np.random.exponential(scale=2, size=n_jours), 0, 20).round(2),
+        "charge_cpu_pct":    np.clip(np.random.normal(55, 15, n_jours), 5, 100).round(1),
+        "charge_mem_pct":    np.clip(np.random.normal(62, 12, n_jours), 10, 100).round(1),
+        "requetes_par_sec":  np.random.poisson(lam=250, size=n_jours).astype(float),
+        "groupe":            ["A" if i < n_jours // 2 else "B" for i in range(n_jours)],
+    })
+
+    df.set_index("date", inplace=True)
+    return df
+
+
+# ─────────────────────────────────────────────
+#  2. STATISTIQUES DESCRIPTIVES
+# ─────────────────────────────────────────────
+def stats_descriptives(df: pd.DataFrame) -> pd.DataFrame:
+    """Calcule les statistiques descriptives étendues."""
+    numeriques = df.select_dtypes(include=[np.number])
+    resultats = []
+
+    for col in numeriques.columns:
+        serie = numeriques[col].dropna()
+        q1, q3 = serie.quantile(0.25), serie.quantile(0.75)
+        iqr = q3 - q1
+
+        resultats.append({
+            "Métrique":        col,
+            "N":               len(serie),
+            "Moyenne":         round(serie.mean(), 3),
+            "Médiane":         round(serie.median(), 3),
+            "Écart-type":      round(serie.std(), 3),
+            "Min":             round(serie.min(), 3),
+            "Max":             round(serie.max(), 3),
+            "Q1 (25%)":        round(q1, 3),
+            "Q3 (75%)":        round(q3, 3),
+            "IQR":             round(iqr, 3),
+            "Asymétrie":       round(serie.skew(), 3),
+            "Kurtosis":        round(serie.kurtosis(), 3),
+            "CV (%)":          round((serie.std() / serie.mean()) * 100, 2) if serie.mean() != 0 else None,
+            "Anomalies (IQR)": int(((serie < (q1 - 1.5 * iqr)) | (serie > (q3 + 1.5 * iqr))).sum()),
+        })
+
+    return pd.DataFrame(resultats).set_index("Métrique")
+
+
+# ─────────────────────────────────────────────
+#  3. TESTS STATISTIQUES
+# ─────────────────────────────────────────────
+def tests_normalite(df: pd.DataFrame) -> pd.DataFrame:
+    """Tests de normalité (Shapiro-Wilk & D'Agostino)."""
+    numeriques = df.select_dtypes(include=[np.number])
+    resultats = []
+
+    for col in numeriques.columns:
+        serie = numeriques[col].dropna()
+        sample = serie.sample(min(len(serie), 5000), random_state=42)
+
+        stat_sw, p_sw   = shapiro(sample)
+        stat_da, p_da   = normaltest(sample)
+        normal = "✅ Oui" if p_sw > 0.05 and p_da > 0.05 else "❌ Non"
+
+        resultats.append({
+            "Métrique":           col,
+            "Shapiro-Wilk W":     round(stat_sw, 4),
+            "p-value (SW)":       f"{p_sw:.4f}",
+            "D'Agostino K²":      round(stat_da, 4),
+            "p-value (DA)":       f"{p_da:.4f}",
+            "Distribution normale": normal,
+        })
+
+    return pd.DataFrame(resultats).set_index("Métrique")
+
+
+def comparaison_groupes(df: pd.DataFrame, col: str, groupe_col: str = "groupe") -> dict:
+    """Compare deux groupes via T-test et Mann-Whitney."""
+    groupes = df[groupe_col].unique()
+    if len(groupes) != 2:
+        return {}
+
+    g1 = df[df[groupe_col] == groupes[0]][col].dropna()
+    g2 = df[df[groupe_col] == groupes[1]][col].dropna()
+
+    t_stat, t_p   = ttest_ind(g1, g2)
+    u_stat, u_p   = mannwhitneyu(g1, g2, alternative="two-sided")
+
+    # Taille d'effet (Cohen's d)
+    pooled_std = np.sqrt(((len(g1) - 1) * g1.std()**2 + (len(g2) - 1) * g2.std()**2)
+                         / (len(g1) + len(g2) - 2))
+    cohen_d = (g1.mean() - g2.mean()) / pooled_std if pooled_std != 0 else 0
+
+    return {
+        "groupe_A":         groupes[0],
+        "groupe_B":         groupes[1],
+        "moyenne_A":        round(g1.mean(), 3),
+        "moyenne_B":        round(g2.mean(), 3),
+        "t_stat":           round(t_stat, 4),
+        "t_p_value":        round(t_p, 4),
+        "u_stat":           round(u_stat, 4),
+        "u_p_value":        round(u_p, 4),
+        "cohen_d":          round(cohen_d, 4),
+        "significatif_5pct": "✅ Oui" if t_p < 0.05 else "❌ Non",
+    }
+
+
+# ─────────────────────────────────────────────
+#  4. DÉTECTION D'ANOMALIES
+# ─────────────────────────────────────────────
+def detecter_anomalies(serie: pd.Series, methode: str = "iqr") -> pd.Series:
+    """Retourne un masque booléen des anomalies."""
+    if methode == "iqr":
+        q1, q3 = serie.quantile(0.25), serie.quantile(0.75)
+        iqr = q3 - q1
+        return (serie < q1 - 1.5 * iqr) | (serie > q3 + 1.5 * iqr)
+    elif methode == "zscore":
+        z = np.abs(stats.zscore(serie.dropna()))
+        mask = pd.Series(False, index=serie.index)
+        mask.iloc[serie.dropna().index.get_indexer_for(serie.dropna().index)] = z > 3
+        return mask
+    return pd.Series(False, index=serie.index)
+
+
+# ─────────────────────────────────────────────
+#  5. VISUALISATIONS
+# ─────────────────────────────────────────────
+def plot_vue_ensemble(df: pd.DataFrame, metrique: str = "score_performance"):
+    """Vue d'ensemble : série temporelle + boxplot + histogramme + QQ-plot."""
+    fig = plt.figure(figsize=(18, 10))
+    fig.suptitle(f"Analyse complète — {metrique.replace('_', ' ').title()}",
+                 fontsize=15, fontweight="bold", color=PALETTE["dark"], y=1.01)
+    gs = gridspec.GridSpec(2, 3, figure=fig, hspace=0.45, wspace=0.35)
+
+    serie = df[metrique].dropna()
+    anomalies = detecter_anomalies(serie)
+
+    # ── Série temporelle ──
+    ax1 = fig.add_subplot(gs[0, :2])
+    ax1.plot(serie.index, serie.values, color=PALETTE["primary"], linewidth=1.5,
+             alpha=0.8, label="Valeur")
+    ax1.fill_between(serie.index, serie.values,
+                     alpha=0.12, color=PALETTE["primary"])
+    # Moyenne mobile 7 jours
+    mm = serie.rolling(7).mean()
+    ax1.plot(serie.index, mm, color=PALETTE["accent"], linewidth=2,
+             linestyle="--", label="Moy. mobile 7j")
+    # Anomalies
+    ax1.scatter(serie[anomalies].index, serie[anomalies].values,
+                color=PALETTE["warning"], zorder=5, s=60, label="Anomalies")
+    ax1.set_title("Évolution temporelle", fontweight="bold")
+    ax1.set_xlabel("Date")
+    ax1.legend(fontsize=8)
+
+    # ── Boxplot par groupe ──
+    ax2 = fig.add_subplot(gs[0, 2])
+    groupes = df["groupe"].unique()
+    data_box = [df[df["groupe"] == g][metrique].dropna() for g in groupes]
+    bp = ax2.boxplot(data_box, labels=groupes, patch_artist=True, notch=True,
+                     medianprops={"color": PALETTE["accent"], "linewidth": 2})
+    colors = [PALETTE["primary"], PALETTE["secondary"]]
+    for patch, color in zip(bp["boxes"], colors):
+        patch.set_facecolor(color)
+        patch.set_alpha(0.7)
+    ax2.set_title("Boxplot par groupe", fontweight="bold")
+    ax2.set_ylabel(metrique)
+
+    # ── Histogramme + KDE ──
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.hist(serie, bins=20, color=PALETTE["primary"], alpha=0.65,
+             density=True, edgecolor="white", label="Distribution")
+    xmin, xmax = ax3.get_xlim()
+    x = np.linspace(xmin, xmax, 200)
+    mu, sigma = serie.mean(), serie.std()
+    ax3.plot(x, stats.norm.pdf(x, mu, sigma),
+             color=PALETTE["accent"], linewidth=2, label="Loi normale")
+    kde = stats.gaussian_kde(serie)
+    ax3.plot(x, kde(x), color=PALETTE["secondary"], linewidth=2,
+             linestyle="--", label="KDE")
+    ax3.axvline(mu, color=PALETTE["dark"], linestyle=":", alpha=0.7, label=f"Moy={mu:.1f}")
+    ax3.set_title("Histogramme & KDE", fontweight="bold")
+    ax3.legend(fontsize=8)
+
+    # ── QQ-Plot ──
+    ax4 = fig.add_subplot(gs[1, 1])
+    (quantiles, valeurs), (slope, intercept, r) = stats.probplot(serie, dist="norm")
+    ax4.scatter(quantiles, valeurs, color=PALETTE["primary"],
+                alpha=0.6, s=20, label="Observations")
+    ax4.plot(quantiles, slope * np.array(quantiles) + intercept,
+             color=PALETTE["accent"], linewidth=2, label=f"R²={r**2:.3f}")
+    ax4.set_title("QQ-Plot (normalité)", fontweight="bold")
+    ax4.set_xlabel("Quantiles théoriques")
+    ax4.set_ylabel("Quantiles observés")
+    ax4.legend(fontsize=8)
+
+    # ── Statistiques clés ──
+    ax5 = fig.add_subplot(gs[1, 2])
+    ax5.axis("off")
+    stats_txt = [
+        ("N observations",    f"{len(serie)}"),
+        ("Moyenne",           f"{serie.mean():.2f}"),
+        ("Médiane",           f"{serie.median():.2f}"),
+        ("Écart-type",        f"{serie.std():.2f}"),
+        ("Minimum",           f"{serie.min():.2f}"),
+        ("Maximum",           f"{serie.max():.2f}"),
+        ("Asymétrie",         f"{serie.skew():.3f}"),
+        ("Kurtosis",          f"{serie.kurtosis():.3f}"),
+        ("Anomalies (IQR)",   f"{anomalies.sum()}"),
+    ]
+    for i, (label, val) in enumerate(stats_txt):
+        y_pos = 0.95 - i * 0.10
+        ax5.text(0.02, y_pos, label + ":", transform=ax5.transAxes,
+                 fontsize=9, color=PALETTE["gray"])
+        ax5.text(0.65, y_pos, val, transform=ax5.transAxes,
+                 fontsize=9, fontweight="bold", color=PALETTE["dark"])
+    ax5.set_title("Résumé statistique", fontweight="bold")
+    ax5.add_patch(plt.Rectangle((0, 0), 1, 1, transform=ax5.transAxes,
+                                 fill=True, facecolor=PALETTE["light"],
+                                 edgecolor=PALETTE["gray"], linewidth=1))
+
+    plt.savefig(f"{OUTPUT_DIR}/vue_ensemble_{metrique}.png",
+                dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  ✔ Vue d'ensemble sauvegardée : {metrique}")
+
+
+def plot_correlation(df: pd.DataFrame):
+    """Matrice de corrélation interactive."""
+    numeriques = df.select_dtypes(include=[np.number])
+    corr = numeriques.corr()
+
+    fig, ax = plt.subplots(figsize=(10, 8))
+    im = ax.imshow(corr, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+    plt.colorbar(im, ax=ax, shrink=0.8, label="Coefficient de Pearson")
+
+    labels = [c.replace("_", "\n") for c in corr.columns]
+    ax.set_xticks(range(len(corr)))
+    ax.set_yticks(range(len(corr)))
+    ax.set_xticklabels(labels, fontsize=8)
+    ax.set_yticklabels(labels, fontsize=8)
+
+    for i in range(len(corr)):
+        for j in range(len(corr)):
+            val = corr.iloc[i, j]
+            color = "white" if abs(val) > 0.5 else PALETTE["dark"]
+            ax.text(j, i, f"{val:.2f}", ha="center", va="center",
+                    fontsize=8, color=color, fontweight="bold")
+
+    ax.set_title("Matrice de corrélation des métriques",
+                 fontsize=13, fontweight="bold", pad=15)
+    plt.tight_layout()
+    plt.savefig(f"{OUTPUT_DIR}/matrice_correlation.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  ✔ Matrice de corrélation sauvegardée")
+
+
+def plot_tableau_de_bord(df: pd.DataFrame):
+    """Tableau de bord multi-métriques."""
+    metriques = ["score_performance", "temps_reponse_ms",
+                 "taux_erreur_pct", "charge_cpu_pct"]
+    titres = ["Score Performance (%)", "Temps de Réponse (ms)",
+              "Taux d'Erreur (%)", "Charge CPU (%)"]
+    couleurs = [PALETTE["primary"], PALETTE["secondary"],
+                PALETTE["accent"], PALETTE["warning"]]
+
+    fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+    fig.suptitle("Tableau de Bord des Performances",
+                 fontsize=15, fontweight="bold", color=PALETTE["dark"])
+    axes = axes.flatten()
+
+    for ax, metrique, titre, couleur in zip(axes, metriques, titres, couleurs):
+        serie = df[metrique].dropna()
+        anomalies = detecter_anomalies(serie)
+
+        ax.plot(serie.index, serie.values, color=couleur,
+                linewidth=1.5, alpha=0.8)
+        ax.fill_between(serie.index, serie.values, alpha=0.15, color=couleur)
+        mm7 = serie.rolling(7).mean()
+        ax.plot(serie.index, mm7, color=PALETTE["dark"],
+                linewidth=2, linestyle="--", alpha=0.7)
+        ax.scatter(serie[anomalies].index, serie[anomalies].values,
+                   color="red", s=40, zorder=5)
+
+        # Bande ±1σ
+        moy, std = serie.mean(), serie.std()
+        ax.axhline(moy, color=couleur, linewidth=1, linestyle=":",
+                   alpha=0.8, label=f"Moy: {moy:.1f}")
+        ax.fill_between(serie.index, moy - std, moy + std,
+                        alpha=0.08, color=couleur)
+
+        ax.set_title(titre, fontweight="bold", color=PALETTE["dark"])
+        ax.set_xlabel("")
+        ax.tick_params(axis="x", rotation=30, labelsize=7)
+        ax.legend(fontsize=8)
+
+    plt.tight_layout()
+    plt.savefig(f"{OUTPUT_DIR}/tableau_de_bord.png", dpi=150, bbox_inches="tight")
+    plt.close()
+    print("  ✔ Tableau de bord sauvegardé")
+
+
+def plot_analyse_anomalies(df: pd.DataFrame, metrique: str = "score_performance"):
+    """Visualisation détaillée des anomalies avec Z-score."""
+    serie = df[metrique].dropna()
+    z_scores = np.abs(stats.zscore(serie))
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 8), sharex=True)
+    fig.suptitle(f"Analyse des Anomalies — {metrique.replace('_', ' ').title()}",
+                 fontweight="bold", fontsize=13)
+
+    # ── Série avec anomalies colorées ──
+    anomalies_iqr = detecter_anomalies(serie, "iqr")
+    normaux = serie[~anomalies_iqr]
+    anormaux = serie[anomalies_iqr]
+
+    ax1.plot(serie.index, serie.values, color=PALETTE["gray"],
+             linewidth=1, alpha=0.6)
+    ax1.scatter(normaux.index, normaux.values, color=PALETTE["primary"],
+                s=20, alpha=0.7, label="Normal")
+    ax1.scatter(anormaux.index, anormaux.values, color=PALETTE["accent"],
+                s=80, zorder=5, marker="X", label=f"Anomalie ({len(anormaux)})")
+    ax1.set_ylabel(metrique)
+    ax1.legend()
+    ax1.set_title("Détection par IQR", fontsize=10)
+
+    # ── Z-score ──
+    seuil = 3.0
+    ax2.bar(serie.index, z_scores,
+            color=[PALETTE["accent"] if z > seuil else PALETTE["primary"]
+                   for z in z_scores],
+            alpha=0.8, width=0.8)
+    ax2.axhline(seuil, color=PALETTE["warning"], linewidth=2,
+                linestyle="--", label=f"Seuil Z={seuil}")
+    ax2.set_ylabel("|Z-score|")
+    ax2.set_xlabel("Date")
+    ax2.legend()
+    ax2.set_title("Z-scores (seuil = 3)", fontsize=10)
+    ax2.tick_params(axis="x", rotation=30)
+
+    plt.tight_layout()
+    plt.savefig(f"{OUTPUT_DIR}/anomalies_{metrique}.png",
+                dpi=150, bbox_inches="tight")
+    plt.close()
+    print(f"  ✔ Analyse anomalies sauvegardée : {metrique}")
+
+
+# ─────────────────────────────────────────────
+#  6. RAPPORT TEXTE
+# ─────────────────────────────────────────────
+def generer_rapport(df: pd.DataFrame,
+                    stats_desc: pd.DataFrame,
+                    tests_norm: pd.DataFrame,
+                    comparaison: dict) -> str:
+    """Génère un rapport texte structuré."""
+    sep = "═" * 65
+    lignes = [
+        sep,
+        "  RAPPORT D'ANALYSE STATISTIQUE DES PERFORMANCES",
+        f"  Généré le : {datetime.now().strftime('%d/%m/%Y à %H:%M:%S')}",
+        sep,
+        "",
+        "┌─ 1. APERÇU DES DONNÉES",
+        f"│  Période    : {df.index.min().date()} → {df.index.max().date()}",
+        f"│  Nb jours   : {len(df)}",
+        f"│  Nb métriques : {len(df.select_dtypes(include=[np.number]).columns)}",
+        f"│  Groupes    : {', '.join(df['groupe'].unique())}",
+        "",
+        "┌─ 2. STATISTIQUES DESCRIPTIVES",
+    ]
+
+    for metrique, row in stats_desc.iterrows():
+        lignes += [
+            f"│",
+            f"│  [{metrique}]",
+            f"│    Moyenne ± σ  : {row['Moyenne']} ± {row['Écart-type']}",
+            f"│    Médiane       : {row['Médiane']}",
+            f"│    Intervalle    : [{row['Min']} ; {row['Max']}]",
+            f"│    IQR           : {row['IQR']}",
+            f"│    Asymétrie     : {row['Asymétrie']}  |  Kurtosis : {row['Kurtosis']}",
+            f"│    Anomalies IQR : {row['Anomalies (IQR)']}",
+        ]
+
+    lignes += [
+        "",
+        "┌─ 3. TESTS DE NORMALITÉ",
+        "│",
+    ]
+    for metrique, row in tests_norm.iterrows():
+        lignes.append(
+            f"│  {metrique:<30} Normale ? {row['Distribution normale']}"
+            f"  (SW p={row['p-value (SW)']})"
+        )
+
+    if comparaison:
+        lignes += [
+            "",
+            "┌─ 4. COMPARAISON DE GROUPES (score_performance)",
+            f"│  Groupe {comparaison['groupe_A']} : moyenne = {comparaison['moyenne_A']}",
+            f"│  Groupe {comparaison['groupe_B']} : moyenne = {comparaison['moyenne_B']}",
+            f"│  T-test     : t={comparaison['t_stat']}, p={comparaison['t_p_value']}",
+            f"│  Mann-Whitney: U={comparaison['u_stat']}, p={comparaison['u_p_value']}",
+            f"│  Cohen's d  : {comparaison['cohen_d']}",
+            f"│  Significatif (α=5%) : {comparaison['significatif_5pct']}",
+        ]
+
+    lignes += [
+        "",
+        "┌─ 5. FICHIERS GÉNÉRÉS",
+        f"│  Répertoire : {OUTPUT_DIR}/",
+        "│  • vue_ensemble_score_performance.png",
+        "│  • tableau_de_bord.png",
+        "│  • matrice_correlation.png",
+        "│  • anomalies_score_performance.png",
+        "│  • stats_descriptives.csv",
+        "│  • tests_normalite.csv",
+        "",
+        sep,
+        "  Fin du rapport",
+        sep,
+    ]
+
+    return "\n".join(lignes)
+
+
+# ─────────────────────────────────────────────
+#  MAIN
+# ─────────────────────────────────────────────
+def main():
+    print("\n" + "═" * 55)
+    print("  ANALYSE STATISTIQUE DES PERFORMANCES")
+    print("═" * 55)
+
+    # ── Données ──
+    print("\n📦 Génération des données de démonstration...")
+    df = generer_donnees_demo(n_jours=90)
+    print(f"   {len(df)} enregistrements | {len(df.columns)} colonnes")
+
+    # ── Stats descriptives ──
+    print("\n📊 Calcul des statistiques descriptives...")
+    stats_desc = stats_descriptives(df)
+    stats_desc.to_csv(f"{OUTPUT_DIR}/stats_descriptives.csv")
+    print(stats_desc[["Moyenne", "Médiane", "Écart-type",
+                       "Asymétrie", "Anomalies (IQR)"]].to_string())
+
+    # ── Tests de normalité ──
+    print("\n🔬 Tests de normalité...")
+    tests_norm = tests_normalite(df)
+    tests_norm.to_csv(f"{OUTPUT_DIR}/tests_normalite.csv")
+    print(tests_norm[["Shapiro-Wilk W", "p-value (SW)",
+                       "Distribution normale"]].to_string())
+
+    # ── Comparaison groupes ──
+    print("\n⚖️  Comparaison des groupes A vs B (score_performance)...")
+    comp = comparaison_groupes(df, "score_performance")
+    for k, v in comp.items():
+        print(f"   {k:<25} : {v}")
+
+    # ── Visualisations ──
+    print("\n🎨 Génération des visualisations...")
+    plot_vue_ensemble(df, "score_performance")
+    plot_tableau_de_bord(df)
+    plot_correlation(df)
+    plot_analyse_anomalies(df, "score_performance")
+
+    # ── Rapport ──
+    print("\n📝 Génération du rapport...")
+    rapport = generer_rapport(df, stats_desc, tests_norm, comp)
+    rapport_path = f"{OUTPUT_DIR}/rapport_performances.txt"
+    with open(rapport_path, "w", encoding="utf-8") as f:
+        f.write(rapport)
+    print(rapport)
+
+    print(f"\n✅ Analyse terminée. Résultats dans : {OUTPUT_DIR}/\n")
+
+
+if __name__ == "__main__":
+    main()
